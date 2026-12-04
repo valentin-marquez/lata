@@ -26,7 +26,6 @@ use topbar::Topbar;
 pub enum Page {
     Library,
     Screenshots,
-    Characters,
     Workshop,
     Instance(usize),
 }
@@ -39,7 +38,6 @@ pub struct Shell {
     /// Made on first view; it needs a window for its search field.
     library: Option<Entity<Library>>,
     screenshots: Option<Entity<screenshots::Screenshots>>,
-    characters: Option<Entity<crate::characters::Characters>>,
     /// Made on first view, like the Library.
     workshop: Option<Entity<crate::workshop::Workshop>>,
     account: Option<Account>,
@@ -113,7 +111,6 @@ impl Shell {
             detail: None,
             library: None,
             screenshots: None,
-            characters: None,
             workshop: None,
             link_open: None,
             link_queue: VecDeque::new(),
@@ -336,31 +333,8 @@ impl Shell {
             let instances = self.instances.clone();
             view.update(cx, |view, cx| view.reload(instances, cx));
         }
-        // A game that exited since may have saved characters.
-        if let (Page::Characters, Some(view)) = (page, &self.characters) {
-            let instances = self.instances.clone();
-            view.update(cx, |view, cx| view.reload(instances, cx));
-        }
         self.page = page;
         cx.notify();
-    }
-
-    /// Goes to `page` from the sidebar. Off a character being edited, which asks first when
-    /// it has changes; clicking Characters there goes back to the grid.
-    pub fn visit(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Characters
-            && let Some(characters) = &self.characters
-        {
-            let shell = cx.entity().downgrade();
-            let then = move |_: &mut Window, cx: &mut App| {
-                let _ = shell.update(cx, |shell, cx| shell.go(page, cx));
-            };
-            let characters = characters.clone();
-            if characters.update(cx, |characters, cx| characters.leave(then, window, cx)) {
-                return;
-            }
-        }
-        self.go(page, cx);
     }
 
     pub fn status(&self, instance: &Instance) -> Status {
@@ -1980,15 +1954,6 @@ impl Render for Shell {
                     .clone()
                     .into_any_element()
             }
-            (Page::Characters, _) => {
-                let instances = self.instances.clone();
-                self.characters
-                    .get_or_insert_with(|| {
-                        cx.new(|cx| crate::characters::Characters::new(instances, cx))
-                    })
-                    .clone()
-                    .into_any_element()
-            }
             _ => {
                 let shell = cx.entity().downgrade();
                 self.library
@@ -1999,15 +1964,8 @@ impl Render for Shell {
         };
 
         crate::ui::smooth_scroll("sidebar-scroll", &self.sidebar_scroll, window, cx);
-        // The character editor's controls take the panel on the right, at any window width.
-        let editing = self
-            .characters
-            .as_ref()
-            .filter(|_| self.page == Page::Characters)
-            .and_then(|characters| characters.read(cx).panel());
         // The news panel needs a window wide enough for it and the page.
         let discover = window.bounds().size.width >= crate::discover::MIN_WINDOW;
-        let panel = editing.is_some() || discover;
         // Mods downloading into the instance on screen load under the title bar, where the
         // Library's own loading shows, instead of in the middle of the Mods tab.
         let adding = match self.page {
@@ -2057,7 +2015,7 @@ impl Render for Shell {
                             .border_l_1()
                             // With the panel beside it the page is an island with both top
                             // corners round; without, it runs to the window's edge.
-                            .when(panel, |this| this.rounded_tr(px(14.)).border_r_1())
+                            .when(discover, |this| this.rounded_tr(px(14.)).border_r_1())
                             .border_color(cx.theme().border)
                             .bg(cx.theme().muted)
                             .overflow_hidden()
@@ -2078,12 +2036,8 @@ impl Render for Shell {
                                 )
                             }),
                     )
-                    .map(|this| match editing {
-                        Some(editor) => this.child(editor),
-                        None if discover => {
-                            this.child(crate::discover::render(self, self.feed.as_ref(), cx))
-                        }
-                        None => this,
+                    .when(discover, |this| {
+                        this.child(crate::discover::render(self, self.feed.as_ref(), cx))
                     }),
             )
     }

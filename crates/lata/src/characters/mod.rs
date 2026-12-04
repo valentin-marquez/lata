@@ -1,24 +1,11 @@
 //! Characters shared by every instance: the presets the game's character screen saves, kept
 //! in lata's data folder and copied into each instance around a game session.
 //!
-//! Three writers touch them: each instance's game, and the Characters page. A note next to
-//! each instance's files (`saved_outfits.txt.lata`) holds the presets lata and that instance
+//! Every instance's game writes them. A note next to each instance's files (`saved_outfits.txt.lata`) holds the presets lata and that instance
 //! last agreed on, so a sync can tell who changed or deleted what since.
 
-#[path = "catalog.model.rs"]
-mod catalog;
-#[path = "character.model.rs"]
-mod character;
-#[path = "editor.view.rs"]
-mod editor;
-#[path = "page.view.rs"]
-mod page;
 #[path = "presets.model.rs"]
 pub mod presets;
-#[path = "preview.view.rs"]
-mod preview;
-
-pub use page::Characters;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,43 +22,7 @@ fn lua(instance: &Path) -> PathBuf {
     instance.join("zomboid").join("Lua")
 }
 
-/// The shared presets of `kind`, empty when there are none yet.
-pub fn shared(kind: Kind) -> io::Result<Presets> {
-    Ok(read(&store().join(kind.file()), kind)?.unwrap_or_else(|| Presets::parse(kind, "")))
-}
-
-/// Replaces the shared presets of their kind; instances pick the change up on their next launch.
-pub fn keep(presets: &Presets) -> io::Result<()> {
-    keep_in(&store(), presets)
-}
-
-/// Also notes what this drops (the name and its last value) in the store's list of deleted
-/// presets, so an instance with no note of its own (its last session ran before notes were
-/// kept, or it never ran) still lets them go.
-// ponytail: the list only grows, one line per deleted preset; trim it if that ever shows.
-fn keep_in(store: &Path, presets: &Presets) -> io::Result<()> {
-    let kind = presets.kind();
-    let path = store.join(kind.file());
-    let before = read(&path, kind)?.unwrap_or_else(|| Presets::parse(kind, ""));
-    let mut gone = deleted(store, kind)?;
-    let mut changed = false;
-    for (name, value) in before.iter() {
-        if presets.get(name).is_none() && gone.get(name) != Some(value) {
-            gone.set(name, value);
-            changed = true;
-        }
-    }
-    for (name, _) in presets.iter() {
-        changed |= gone.remove(name);
-    }
-    std::fs::create_dir_all(store)?;
-    if changed {
-        write(&store.join(graveyard(kind)), &gone)?;
-    }
-    write(&path, presets)
-}
-
-/// Presets deleted on the Characters page, with the value each had then.
+/// Presets deleted since they were shared, with the value each had then.
 fn deleted(store: &Path, kind: Kind) -> io::Result<Presets> {
     Ok(read(&store.join(graveyard(kind)), kind)?.unwrap_or_else(|| Presets::parse(kind, "")))
 }
@@ -86,7 +37,7 @@ fn graveyard(kind: Kind) -> String {
 /// noting what it shared so [`pull`] can tell what changed in game.
 /// `game` is the instance's build, whose spelling of trait ids its builds get.
 pub fn push(instance: &Path, game: Option<&Path>) -> io::Result<()> {
-    let ids = game.map(catalog::trait_ids).unwrap_or_default();
+    let ids = game.map(trait_ids).unwrap_or_default();
     launch(&store(), &lua(instance), &ids)
 }
 
@@ -127,8 +78,7 @@ fn share_kind(store: &Path, lua: &Path, kind: Kind, ids: &[String]) -> io::Resul
     let path = lua.join(kind.file());
     let mut here = read(&path, kind)?.unwrap_or_else(|| Presets::parse(kind, ""));
     let mut changed = false;
-    // In the note but no longer shared: deleted in lata (on the Characters page, or in
-    // another instance's game). Only an untouched copy goes; one changed in game since is
+    // In the note but no longer shared: deleted in another instance's game. Only an untouched copy goes; one changed in game since is
     // new again.
     let noted = read(&lua.join(note(kind)), kind)?;
     let gone = deleted(store, kind)?;
@@ -169,6 +119,41 @@ fn share_kind(store: &Path, lua: &Path, kind: Kind, ids: &[String]) -> io::Resul
         write(&path, &here)?;
     }
     write(&lua.join(note(kind)), &shared)
+}
+
+/// Every trait id `game` knows, as it writes them in a build: B41's `Brave` from its Lua
+/// (`TraitFactory.addTrait("Brave", ...)`), B42's `brave` from its generated scripts. Empty
+/// when the build isn't there. Only the base game's: a mod's trait stays as lata keeps it.
+fn trait_ids(game: &Path) -> Vec<String> {
+    // In the root on Windows, under `projectzomboid/` on Linux, in the app bundle on macOS.
+    let Some(media) = [
+        "media",
+        "projectzomboid/media",
+        "Project Zomboid.app/Contents/Java/media",
+    ]
+    .into_iter()
+    .map(|dir| game.join(dir))
+    .find(|dir| dir.is_dir()) else {
+        return Vec::new();
+    };
+    let text = |path: &str| {
+        std::fs::read(media.join(path))
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    let (file, before) = match text("scripts/generated/characters/character_traits.txt") {
+        Some(b42) => (b42, "character_trait_definition base:"),
+        None => (
+            text("lua/shared/NPCs/MainCreationMethods.lua").unwrap_or_default(),
+            "TraitFactory.addTrait(",
+        ),
+    };
+    file.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .filter_map(|line| line.split_once(before))
+        .filter_map(|(_, rest)| rest.split([',', ')']).next())
+        .map(|id| id.trim().trim_matches('"').to_owned())
+        .collect()
 }
 
 /// Trait ids B41 spelled differently, as B42 spells them.
@@ -246,7 +231,7 @@ fn collect_kind(lua: &Path, store: &Path, kind: Kind) -> io::Result<()> {
         }
     }
     for (name, value) in here.iter() {
-        // As lata shared it, or as it was when deleted on the Characters page.
+        // As lata shared it, or as it was when deleted from the store.
         let untouched = noted.as_ref().and_then(|n| n.get(name)) == Some(value)
             || gone.get(name) == Some(value);
         if !untouched && shared.get(name) != Some(value) {
@@ -414,8 +399,8 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// The Characters page is the third writer: what it deletes or changes, while a game runs
-    /// or between sessions, must not come back from an instance that still has the old copy.
+    /// The store changes under an instance (another one's game): what that deletes or
+    /// changes, while a game runs or between sessions, must not come back from an instance that still has the old copy.
     #[test]
     fn a_preset_changed_or_deleted_in_lata_stays_that_way() {
         let root = scratch("lata");
@@ -431,7 +416,7 @@ mod tests {
         share(&store, &lua_b).unwrap();
         collect(&lua_b, &store).unwrap();
 
-        // While A's game runs, the page deletes Bob and changes Kate.
+        // While A's game runs, Bob goes from the store and Kate changes.
         let mut edited = Presets::parse(Kind::Builds, "Kate:doctor;\nAnn:burglar;\n");
         write(&store.join(builds), &edited).unwrap();
         // A's game saves a new one, then exits: Bob and the old Kate don't come back.
@@ -451,7 +436,7 @@ mod tests {
             Some("carpenter;")
         );
 
-        // Between sessions the page deletes Ann. Each instance's next launch drops Bob and
+        // Between sessions Ann goes from the store. Each instance's next launch drops Bob and
         // Ann, takes the new Kate, and an exit after that brings none of it back.
         edited = read(&store.join(builds), Kind::Builds).unwrap().unwrap();
         edited.remove("Ann");
@@ -466,35 +451,6 @@ mod tests {
         let left = read(&store.join(builds), Kind::Builds).unwrap().unwrap();
         let names: Vec<_> = left.iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["Kate", "Zed"]);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// An instance whose last session ended before notes were kept has a copy lata can't
-    /// place: what the page deleted must still go from it, and not come back.
-    #[test]
-    fn a_preset_deleted_in_lata_leaves_an_instance_without_a_note() {
-        let root = scratch("old");
-        let (store, lua_a) = (root.join("store"), lua(&root.join("a")));
-        let builds = Kind::Builds.file();
-        std::fs::create_dir_all(&store).unwrap();
-        std::fs::create_dir_all(&lua_a).unwrap();
-        std::fs::write(store.join(builds), "Bob:nurse;\nKate:chef;\n").unwrap();
-        std::fs::write(lua_a.join(builds), "Bob:nurse;\nKate:chef;\n").unwrap();
-
-        keep_in(&store, &Presets::parse(Kind::Builds, "Kate:chef;\n")).unwrap();
-        share(&store, &lua_a).unwrap();
-        assert_eq!(get(&lua_a, Kind::Builds, "Bob"), None);
-        collect(&lua_a, &store).unwrap();
-        assert_eq!(get(&store, Kind::Builds, "Bob"), None);
-
-        // Made again, it is shared again.
-        keep_in(
-            &store,
-            &Presets::parse(Kind::Builds, "Kate:chef;\nBob:nurse;\n"),
-        )
-        .unwrap();
-        share(&store, &lua_a).unwrap();
-        assert_eq!(get(&lua_a, Kind::Builds, "Bob").as_deref(), Some("nurse;"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -629,6 +585,39 @@ mod tests {
         put(&a, Kind::Builds, "Kate:chef;\n");
         assert!(collect(&a, &store).is_err());
         assert_eq!(get(&store, Kind::Builds, "Kate").as_deref(), Some("chef;"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Lines as the two majors ship them.
+    #[test]
+    fn reads_each_games_trait_ids() {
+        let root = scratch("ids");
+        let file = |game: &str, path: &str, text: &str| {
+            let path = root.join(game).join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        file(
+            "b41",
+            "media/lua/shared/NPCs/MainCreationMethods.lua",
+            r#"    TraitFactory.addTrait("Axeman", getText("UI_trait_axeman"), 0, getText("UI_trait_axemandesc"), true);
+    local handy = TraitFactory.addTrait("Handy", getText("UI_trait_handy"), 8, getText("UI_trait_handydesc"), false);
+  --  TraitFactory.addTrait("Brooding", getText("UI_trait_brooding"), -2, getText("UI_trait_broodingdesc"), false);
+"#,
+        );
+        file(
+            "b42",
+            "projectzomboid/media/scripts/generated/characters/character_traits.txt",
+            "    character_trait_definition base:adrenalinejunkie\n    {\n        \
+             CharacterTrait = base:adrenalinejunkie,\n    }\n\n    \
+             character_trait_definition base:burglar\n    {\n    }\n",
+        );
+        assert_eq!(trait_ids(&root.join("b41")), ["Axeman", "Handy"]);
+        assert_eq!(
+            trait_ids(&root.join("b42")),
+            ["adrenalinejunkie", "burglar"]
+        );
+        assert!(trait_ids(&root.join("missing")).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

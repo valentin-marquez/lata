@@ -13,10 +13,6 @@ use crate::instance::Status;
 
 pub const WIDTH: Pixels = px(248.);
 /// An instance row's height, fixed so the highlight can slide to any row by its index.
-/// The Characters page stays out of the sidebar until its editor is ready; sharing presets
-/// between instances works without it.
-const CHARACTERS: bool = false;
-
 const ROW: f32 = 60.;
 /// Space between instance rows (`gap_1`).
 const GAP: f32 = 4.;
@@ -107,7 +103,7 @@ fn nav(
     row(text, shell.page == page, cx)
         .child(tile(icon, cx))
         .child(label(crate::i18n::tr(text)))
-        .on_click(cx.listener(move |shell, _, window, cx| shell.visit(page, window, cx)))
+        .on_click(cx.listener(move |shell, _, _, cx| shell.go(page, cx)))
 }
 
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement {
@@ -117,13 +113,6 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> im
         Page::Screenshots,
         IconName::Image,
         n!("Screenshots"),
-        shell,
-        cx,
-    );
-    let characters = nav(
-        Page::Characters,
-        IconName::UserRound,
-        n!("Characters"),
         shell,
         cx,
     );
@@ -184,9 +173,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> im
                 .child(label(instance.name.clone()))
                 .child(status(shell.status(instance), cx)),
         )
-        .on_click(
-            cx.listener(move |shell, _, window, cx| shell.visit(Page::Instance(ix), window, cx)),
-        )
+        .on_click(cx.listener(move |shell, _, _, cx| shell.go(Page::Instance(ix), cx)))
         // Right click: the two things wanted without opening the page. The main action
         // in the accent, as on the Library card's menu.
         .context_menu(move |menu, _, _| {
@@ -246,7 +233,6 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> im
         .child(home)
         .child(workshop)
         .child(screenshots)
-        .when(CHARACTERS, |this| this.child(characters))
         .child(
             div()
                 .flex()
