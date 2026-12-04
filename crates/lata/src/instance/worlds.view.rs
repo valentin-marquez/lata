@@ -46,6 +46,10 @@ pub struct Join<'a> {
     pub hosting: Option<&'a Hosting>,
 }
 
+/// Making a server from lata waits until hosting is designed properly; the ones already made
+/// still list, start and stop.
+const NEW_SERVER: bool = false;
+
 pub fn worlds(
     hosted: &[Hosted],
     worlds: &[World],
@@ -91,7 +95,7 @@ pub fn worlds(
             .flex_1()
             .min_h_0()
             .gap_3()
-            .child(bar)
+            .when(NEW_SERVER, |this| this.child(bar))
             .child(Empty::new(
                 IconName::Globe,
                 t!("No worlds yet"),
@@ -127,7 +131,7 @@ pub fn worlds(
         .flex_col()
         .min_h_0()
         .gap_3()
-        .child(bar)
+        .when(NEW_SERVER, |this| this.child(bar))
         .child(list)
         .into_any_element()
 }
