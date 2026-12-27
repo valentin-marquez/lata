@@ -15,12 +15,20 @@ The game and Workshop mods come straight from Steam, no SteamCMD needed.
 
 ## What it does
 
-- Several installs side by side, each on its own Steam branch.
-- Mods per instance: add, turn on or off, remove.
+- Several installs side by side, each on the game version you pick: Build 41, Build 42, or an
+  older release for when an update breaks your save or your mods.
+- Bring in the game you already play through Steam, worlds and mods included.
+- A Workshop tab inside lata: search mods, filter them by build and category, and install them
+  into an instance.
+- Mods per instance: turn them on or off, set the load order, update the ones you check, and roll
+  one back when its newest version breaks your save.
 - Workshop mods and whole collections installed from a link, with the
   [lata link](extension) browser extension.
-- Worlds and live game logs for each instance.
-- Light and dark themes.
+- Java mods, with ZombieBuddy.
+- Share an instance as a `.lata` pack: your friends get the same mods, settings and game version.
+  The format is in [docs/pack.md](docs/pack.md).
+- Worlds, screenshots and live game logs for each instance.
+- English, Simplified Chinese and Russian. Light and dark themes.
 
 | | |
 |---|---|
