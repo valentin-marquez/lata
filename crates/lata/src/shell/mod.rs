@@ -1743,8 +1743,8 @@ impl Shell {
     }
 
     /// Makes an instance from the `.lata` at `path`, then installs its game and its mods.
-    /// `from` is the address a link's pack was downloaded from: the downloaded file goes
-    /// once it is read.
+    /// `from` is the address a link's pack was downloaded from: the instance remembers it,
+    /// and the downloaded file goes once it is read.
     pub fn import_pack(
         shell: WeakEntity<Shell>,
         path: PathBuf,
@@ -1761,9 +1761,11 @@ impl Shell {
         cx.spawn(async move |cx| {
             let made = crate::runtime::blocking(move || {
                 let made = crate::pack::import(&root, &path);
-                // A downloaded pack was a temporary file.
-                if from.is_some() {
+                if let Some(from) = from {
                     let _ = std::fs::remove_file(&path);
+                    if let Ok((instance, _)) = &made {
+                        let _ = store::set_source(&instance.dir, Some(from));
+                    }
                 }
                 made
             })

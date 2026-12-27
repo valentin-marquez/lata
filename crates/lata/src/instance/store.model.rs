@@ -38,6 +38,10 @@ struct Manifest {
     /// The build the first install should bring instead of the branch's current one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<Target>,
+    /// The address of the pack this instance was made from, when a link brought it: where a
+    /// newer version of that pack would be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 /// A build asked for by its manifests (a pack made on it), since Steam only names the current
@@ -268,6 +272,7 @@ pub fn create(root: &Path, name: &str, branch: &str) -> io::Result<Instance> {
         launch_args: String::new(),
         java_mods: false,
         target: None,
+        source: None,
     };
     write(&dir, &manifest)?;
     Ok(instance(id, dir, &manifest))
@@ -351,6 +356,14 @@ pub fn set_target(dir: &Path, target: Option<Target>) -> io::Result<()> {
     let path = dir.join(FILE);
     let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
     manifest.target = target;
+    write(dir, &manifest)
+}
+
+/// Records where the instance's pack came from.
+pub fn set_source(dir: &Path, source: Option<String>) -> io::Result<()> {
+    let path = dir.join(FILE);
+    let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    manifest.source = source;
     write(dir, &manifest)
 }
 
