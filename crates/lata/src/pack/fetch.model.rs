@@ -98,15 +98,14 @@ async fn download(http: &Client, url: Url) -> Result<Fetched, String> {
         // `create_new` refuses a name someone else left in the shared temporary folder.
         let opened = std::fs::File::create_new(&path)
             .and_then(|mut file| file.write_all(&bytes))
-            .and_then(|()| Ok((super::read(&path)?, super::loose(&path)?)))
-            .and_then(|found| {
+            .and_then(|()| Ok((super::read(&path)?, super::inside(&path)?)))
+            .and_then(|(index, inside)| {
                 // Checked before anyone is asked; `import` holds each file to what it says.
-                let (files, bytes) = super::weight(&path)?;
-                match bytes > MAX_UNPACKED || files > MAX_FILES {
+                match inside.bytes > MAX_UNPACKED || inside.files > MAX_FILES {
                     true => Err(super::invalid(t!(
                         "it unpacks to more than a link may bring"
                     ))),
-                    false => Ok(found),
+                    false => Ok((index, inside.loose)),
                 }
             });
         match opened {
@@ -165,7 +164,7 @@ mod tests {
         assert!(address(&long).is_err());
     }
 
-    /// A pack with a Workshop mod as a reference and `loose` mods inside it.
+    /// A pack with a Workshop mod as a reference and mods inside it, each at the path given.
     fn pack(loose: &[&str]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
@@ -175,8 +174,8 @@ mod tests {
                 "workshop":[{"id":2392709985,"manifest":4123456789012,"title":"Brita","folders":["Brita"]}]}"#,
         )
         .unwrap();
-        for name in loose {
-            zip.start_file(format!("overrides/mods/{name}/42/mod.info"), options)
+        for path in loose {
+            zip.start_file(format!("{path}/42/mod.info"), options)
                 .unwrap();
             zip.write_all(b"id=x").unwrap();
         }
@@ -210,10 +209,21 @@ mod tests {
 
     #[test]
     fn a_downloaded_pack_is_read_and_its_file_goes_when_discarded() {
-        let found = get(serve(pack(&["Local", "Other"]))).unwrap();
+        // However a mod's path is spelled, it counts when `import` would unpack it where the
+        // game loads mods from.
+        let found = get(serve(pack(&[
+            "overrides/mods/Local",
+            "./overrides/mods/Dotted",
+            "overrides//mods/Doubled",
+            "overrides/Mods/Capital",
+            "overrides/Workshop/Upload",
+            "overrides/Lua/NotAMod",
+            "elsewhere/mods/NotUnpacked",
+        ])))
+        .unwrap();
         assert_eq!(found.index.name, "Friends");
         assert_eq!(found.index.workshop.len(), 1);
-        assert_eq!(found.loose, 2);
+        assert_eq!(found.loose, 5);
         assert_eq!(found.host, "127.0.0.1");
         assert!(found.path.is_file());
         found.discard();

@@ -442,29 +442,49 @@ pub fn read(path: &Path) -> io::Result<Index> {
     Ok(index)
 }
 
-/// How many mods came inside the pack at `path` instead of as Workshop references: the
-/// folders of its `overrides/mods`.
-pub fn loose(path: &Path) -> io::Result<usize> {
-    let zip = ZipArchive::new(File::open(path)?).map_err(zipped)?;
-    let names: std::collections::BTreeSet<String> = zip
-        .file_names()
-        .filter_map(|name| {
-            let name = name.ok()?;
-            let (folder, _) = name.strip_prefix("overrides/mods/")?.split_once('/')?;
-            Some(folder.to_owned())
-        })
-        .collect();
-    Ok(names.len())
+/// What a pack would put on the drive, read the way [`import`] unpacks it.
+pub struct Inside {
+    /// How many mods come inside the pack instead of as Workshop references: the folders it
+    /// would leave where the game looks for mods.
+    pub loose: usize,
+    /// How many files it holds, and the bytes they say they unpack to.
+    pub files: usize,
+    pub bytes: u64,
 }
 
-/// How many files the pack at `path` holds, and the bytes they say they unpack to.
-pub fn weight(path: &Path) -> io::Result<(usize, u64)> {
+/// Looks inside the pack at `path` without unpacking it.
+pub fn inside(path: &Path) -> io::Result<Inside> {
     let mut zip = ZipArchive::new(File::open(path)?).map_err(zipped)?;
+    let mut mods = std::collections::BTreeSet::new();
     let mut bytes = 0u64;
     for ix in 0..zip.len() {
-        bytes = bytes.saturating_add(zip.by_index_raw(ix).map_err(zipped)?.size());
+        let file = zip.by_index_raw(ix).map_err(zipped)?;
+        bytes = bytes.saturating_add(file.size());
+        // The same reading of the name as `import`, so nothing it unpacks goes uncounted.
+        let Some(name) = file.enclosed_name() else {
+            continue;
+        };
+        let Ok(rel) = name.strip_prefix(OVERRIDES) else {
+            continue;
+        };
+        let mut parts = rel
+            .components()
+            .map(|part| part.as_os_str().to_ascii_lowercase());
+        // `mods` and `Workshop` are where the game loads mods from; some drives don't tell
+        // `Mods` from `mods`.
+        let (Some(place), Some(folder), Some(_)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if place == "mods" || place == "workshop" {
+            mods.insert((place, folder));
+        }
     }
-    Ok((zip.len(), bytes))
+    Ok(Inside {
+        loose: mods.len(),
+        files: zip.len(),
+        bytes,
+    })
 }
 
 /// Makes an instance under `root` from the pack at `path`, with its settings, icon, files and
@@ -641,7 +661,7 @@ mod tests {
         bytes[entry + 24..entry + 28].copy_from_slice(&10u32.to_le_bytes());
         let pack = root.join("bomb.lata");
         std::fs::write(&pack, bytes).unwrap();
-        assert_eq!(weight(&pack).unwrap(), (2, 78 + 10));
+        assert_eq!(inside(&pack).unwrap().bytes, 78 + 10);
         assert!(import(&root, &pack).is_err());
         // Nothing of the instance stays.
         assert!(store::list(&root).is_empty());
@@ -684,7 +704,7 @@ mod tests {
         let index = read(&out).unwrap();
         assert_eq!(index.name, "Server with friends");
         // Of the two mods, Brita goes as a Workshop reference and Local inside the pack.
-        assert_eq!(loose(&out).unwrap(), 1);
+        assert_eq!(inside(&out).unwrap().loose, 1);
         assert_eq!(index.build.branch, "unstable");
         assert_eq!(index.build.id, Some(7));
         assert_eq!(
