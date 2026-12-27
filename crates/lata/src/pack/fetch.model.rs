@@ -14,6 +14,9 @@ use super::Index;
 /// The biggest pack a link may bring. Workshop mods travel as references, so only the mods
 /// added by hand and the settings weigh anything.
 const MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// The most a link's pack may unpack to, and the most files it may hold.
+const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+const MAX_FILES: usize = 50_000;
 /// The longest address read.
 pub const MAX_URL: usize = 2000;
 
@@ -95,7 +98,17 @@ async fn download(http: &Client, url: Url) -> Result<Fetched, String> {
         // `create_new` refuses a name someone else left in the shared temporary folder.
         let opened = std::fs::File::create_new(&path)
             .and_then(|mut file| file.write_all(&bytes))
-            .and_then(|()| Ok((super::read(&path)?, super::loose(&path)?)));
+            .and_then(|()| Ok((super::read(&path)?, super::loose(&path)?)))
+            .and_then(|found| {
+                // Checked before anyone is asked; `import` holds each file to what it says.
+                let (files, bytes) = super::weight(&path)?;
+                match bytes > MAX_UNPACKED || files > MAX_FILES {
+                    true => Err(super::invalid(t!(
+                        "it unpacks to more than a link may bring"
+                    ))),
+                    false => Ok(found),
+                }
+            });
         match opened {
             Ok((index, loose)) => Ok(Fetched {
                 url: url.into(),

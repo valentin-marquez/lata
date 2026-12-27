@@ -457,6 +457,16 @@ pub fn loose(path: &Path) -> io::Result<usize> {
     Ok(names.len())
 }
 
+/// How many files the pack at `path` holds, and the bytes they say they unpack to.
+pub fn weight(path: &Path) -> io::Result<(usize, u64)> {
+    let mut zip = ZipArchive::new(File::open(path)?).map_err(zipped)?;
+    let mut bytes = 0u64;
+    for ix in 0..zip.len() {
+        bytes = bytes.saturating_add(zip.by_index_raw(ix).map_err(zipped)?.size());
+    }
+    Ok((zip.len(), bytes))
+}
+
 /// Makes an instance under `root` from the pack at `path`, with its settings, icon, files and
 /// active mods. The game and the Workshop mods are left to download. Nothing stays when it
 /// fails halfway.
@@ -493,7 +503,12 @@ pub fn import(root: &Path, path: &Path) -> io::Result<(Instance, Index)> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            io::copy(&mut file, &mut File::create(&target)?)?;
+            // No more than the file says it holds: a pack that lies about it is a bomb.
+            let says = file.size();
+            let wrote = io::copy(&mut (&mut file).take(says + 1), &mut File::create(&target)?)?;
+            if wrote > says {
+                return Err(invalid(t!("it has a file bigger than it says")));
+            }
         }
         // An item icon is just data; a picture only when its file came along.
         let icon = match &index.icon {
@@ -605,6 +620,32 @@ mod tests {
             r#"{"build":7,"version":null,"branches":["unstable"],"seen":1,"manifests":{"108603":31,"108604":41}}"#,
         );
         store::list(root).into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_file_bigger_than_it_says_is_refused() {
+        let root = temp("bomb");
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(INDEX, stored).unwrap();
+        zip.write_all(
+            br#"{"format":1,"game":"projectzomboid","name":"Bomb","build":{"branch":"public"}}"#,
+        )
+        .unwrap();
+        zip.start_file("overrides/Lua/big.txt", stored).unwrap();
+        zip.write_all(&[b'x'; 100]).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        // The directory at the end is what a reader trusts: make the last file say 10 bytes.
+        let entry = bytes.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        bytes[entry + 24..entry + 28].copy_from_slice(&10u32.to_le_bytes());
+        let pack = root.join("bomb.lata");
+        std::fs::write(&pack, bytes).unwrap();
+        assert_eq!(weight(&pack).unwrap(), (2, 78 + 10));
+        assert!(import(&root, &pack).is_err());
+        // Nothing of the instance stays.
+        assert!(store::list(&root).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
