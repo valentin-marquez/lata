@@ -81,12 +81,16 @@ or the pack's plain `https` address.
 Any web page can open such a link, so:
 
 - The address must be `https`, on a site with a name (no bare IP, no `localhost`), without a
-  user or password in it. Redirects are followed only to `https`.
+  user or password in it. Each redirect, five at most, has to pass the same check.
+- A name that leads to this computer or its network (loopback, private, link-local or shared
+  addresses) isn't connected to.
 - The download stops at 100 MB. Workshop mods are references, so only mods added by hand and
-  settings weigh anything.
+  settings weigh anything. A pack that would unpack past 1 GB or 50,000 files is refused, and
+  importing holds every file to the size it declares.
 - The pack is read as in **Importing**, step 1, and nothing is made until the player
   confirms. The dialog shows the pack's name, the site in the link, the game version, how
-  many mods it has and how many of them come inside the pack instead of from the Workshop.
+  many mods it has and how many of them come inside the pack instead of from the Workshop
+  (whatever it would unpack into `mods` or `Workshop`).
 - The instance keeps the address it came from (`source` in its `instance.json`).
 
 ## What never goes in a pack
