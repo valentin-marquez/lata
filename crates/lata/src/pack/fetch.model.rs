@@ -308,6 +308,7 @@ mod tests {
             "overrides/Workshop/Upload",
             "overrides/mods./Dot",
             "overrides/mods /Space",
+            "overrides/WORKSH~1/Short",
             "overrides/mod\u{17f}/LongS",
             "overrides/Wor\u{212a}shop/Kelvin",
             "overrides/Lua/NotAMod",
@@ -316,7 +317,7 @@ mod tests {
         .unwrap();
         assert_eq!(found.index.name, "Friends");
         assert_eq!(found.index.workshop.len(), 1);
-        assert_eq!(found.loose, 9);
+        assert_eq!(found.loose, 10);
         assert_eq!(found.host, "127.0.0.1");
         assert!(found.path.is_file());
         found.discard();

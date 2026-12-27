@@ -454,11 +454,13 @@ pub struct Inside {
 
 /// Whether a folder of `zomboid/` named `name` could be one the game loads mods from, `mods`
 /// or `Workshop`, on some drive. Drives differ on what they take for the same name (capitals,
-/// a dot or a space at the end, letters that fold into plain ones), so a name isn't matched
-/// the way one drive would: anything that isn't plainly another name counts.
+/// a dot or a space at the end, letters that fold into plain ones, Windows' short names with
+/// `~`), so a name isn't matched the way one drive would: anything that isn't plainly another
+/// name counts. A `:` never gets here: [`read`] refuses it.
 fn loads_mods(name: &str) -> bool {
     let name = name.trim_end_matches(['.', ' ']);
     !name.is_ascii()
+        || name.contains('~')
         || ["mods", "workshop"]
             .iter()
             .any(|place| name.eq_ignore_ascii_case(place))
@@ -856,7 +858,12 @@ mod tests {
             settings: Settings::default(),
             icon: None,
         };
-        for bad in ["overrides/../../evil.txt", "/etc/evil.txt"] {
+        // The last one is how Windows names a folder's own stream: `mods` by another name.
+        for bad in [
+            "overrides/../../evil.txt",
+            "/etc/evil.txt",
+            "overrides/mods::$INDEX_ALLOCATION/Evil/mod.info",
+        ] {
             let path = root.join("evil.lata");
             let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
             zip.start_file(bad, SimpleFileOptions::default()).unwrap();
