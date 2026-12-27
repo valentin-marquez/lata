@@ -452,6 +452,18 @@ pub struct Inside {
     pub bytes: u64,
 }
 
+/// Whether a folder of `zomboid/` named `name` could be one the game loads mods from, `mods`
+/// or `Workshop`, on some drive. Drives differ on what they take for the same name (capitals,
+/// a dot or a space at the end, letters that fold into plain ones), so a name isn't matched
+/// the way one drive would: anything that isn't plainly another name counts.
+fn loads_mods(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    !name.is_ascii()
+        || ["mods", "workshop"]
+            .iter()
+            .any(|place| name.eq_ignore_ascii_case(place))
+}
+
 /// Looks inside the pack at `path` without unpacking it.
 pub fn inside(path: &Path) -> io::Result<Inside> {
     let mut zip = ZipArchive::new(File::open(path)?).map_err(zipped)?;
@@ -469,14 +481,12 @@ pub fn inside(path: &Path) -> io::Result<Inside> {
         };
         let mut parts = rel
             .components()
-            .map(|part| part.as_os_str().to_ascii_lowercase());
-        // `mods` and `Workshop` are where the game loads mods from; some drives don't tell
-        // `Mods` from `mods`.
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase());
         let (Some(place), Some(folder), Some(_)) = (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        if place == "mods" || place == "workshop" {
+        if loads_mods(&place) {
             mods.insert((place, folder));
         }
     }
