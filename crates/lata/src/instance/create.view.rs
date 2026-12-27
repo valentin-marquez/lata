@@ -36,7 +36,7 @@ pub type Mods = Option<(SharedString, Vec<u64>)>;
 
 type Created = Rc<dyn Fn(Instance, Mods, &mut Window, &mut App)>;
 type Bring = Rc<dyn Fn(Existing, &mut Window, &mut App)>;
-type Import = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
+type Import = Rc<dyn Fn(Shared, &mut Window, &mut App)>;
 
 /// What is known about the pasted collection link.
 enum Lookup {
@@ -50,7 +50,16 @@ enum Lookup {
 /// Opens the dialog. `created` runs after a new instance is written under `root`, with the
 /// mods to install into it when it started from a collection. With `collection` (a link
 /// brought it) the dialog opens on that collection, already found. `bring` takes over when
-/// the game someone already plays is chosen as the start, and `import` when a `.lata` is.
+/// the game someone already plays is chosen as the start, and `import` when something shared
+/// is: a `.lata` or a copied link.
+/// What someone shared, to open instead of making an instance by hand.
+pub enum Shared {
+    /// A `.lata` on this computer.
+    File(PathBuf),
+    /// A copied link, already one `link::parse` reads.
+    Link(String),
+}
+
 /// What the dialog starts from, besides a blank instance.
 pub enum Start {
     /// A collection's link, looked up already.
@@ -64,7 +73,7 @@ pub fn open(
     root: PathBuf,
     start: Option<Start>,
     bring: impl Fn(Existing, &mut Window, &mut App) + 'static,
-    import: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
+    import: impl Fn(Shared, &mut Window, &mut App) + 'static,
     created: impl Fn(Instance, Mods, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -410,6 +419,15 @@ impl Create {
             cx,
         )
         .on_click(cx.listener(|this, _, window, cx| this.pick_pack(window, cx)));
+        let link = option(
+            options.len() + 2,
+            IconName::Link,
+            t!("Open a pack link"),
+            t!("Copy the link a friend shared, then click here."),
+            true,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.paste_link(window, cx)));
         div()
             .flex()
             .flex_col()
@@ -423,6 +441,30 @@ impl Create {
                 },
             ))
             .child(pack)
+            .child(link)
+    }
+
+    /// Takes the link on the clipboard, a pack's address or any link of lata's, and hands it
+    /// over, closing this dialog. With none there, says what to copy.
+    fn paste_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let link = crate::link::pasted(&copied.unwrap_or_default());
+        if crate::link::parse(&link).is_err() {
+            window.push_notification(
+                crate::ui::toast::heads_up(
+                    t!("No pack link copied yet"),
+                    t!("Copy the pack's link first, then click here again."),
+                ),
+                cx,
+            );
+            return;
+        }
+        let Some(import) = self.import.clone() else {
+            return;
+        };
+        window.close_dialog(cx);
+        // After this update ends, so the next dialog opens once this one is closing.
+        window.defer(cx, move |window, cx| import(Shared::Link(link), window, cx));
     }
 
     /// Asks the OS for a `.lata` and hands it over, closing this dialog.
@@ -445,7 +487,7 @@ impl Create {
                     return;
                 };
                 window.close_dialog(cx);
-                window.defer(cx, move |window, cx| import(path, window, cx));
+                window.defer(cx, move |window, cx| import(Shared::File(path), window, cx));
             });
         })
         .detach();

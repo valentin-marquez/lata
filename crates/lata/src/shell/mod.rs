@@ -1852,7 +1852,15 @@ impl Shell {
             move |game, window, cx| {
                 instance::existing_view::open(game, existing.clone(), window, cx)
             },
-            move |path, window, cx| Shell::import_pack(pack.clone(), path, None, window, cx),
+            move |shared, window, cx| match shared {
+                instance::create::Shared::File(path) => {
+                    Shell::import_pack(pack.clone(), path, None, window, cx)
+                }
+                instance::create::Shared::Link(text) => {
+                    let handle = window.window_handle();
+                    let _ = pack.update(cx, |shell, cx| shell.receive_link(text, handle, cx));
+                }
+            },
             move |created, mods, window, cx| {
                 let handle = window.window_handle();
                 let mut left_out = None;

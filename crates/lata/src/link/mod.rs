@@ -161,6 +161,21 @@ pub fn parse(text: &str) -> Result<Request, &'static str> {
         .ok_or(t!("the Workshop id isn't valid"))
 }
 
+/// What was pasted into lata, as a link: a pack's own `https` address becomes the link that
+/// opens it, and anything else stays as it is for [`parse`] to judge.
+pub fn pasted(text: &str) -> String {
+    let text = text.trim();
+    let address = text
+        .get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("https://"));
+    match address {
+        true => Url::parse_with_params("lata://install-pack", [("url", text)])
+            .map(String::from)
+            .unwrap_or_default(),
+        false => text.to_owned(),
+    }
+}
+
 /// What a link asks to install, as the Workshop lists it or as the pack's own index says, for
 /// the dialog that asks the user. The link's word for it must be true, whatever else it says:
 /// a mod link needs a Project Zomboid mod (not a collection, a guide, an illustration or
@@ -246,6 +261,13 @@ mod tests {
             pack("LATA://Install-Pack/?from=site&url=https%3A%2F%2Flata.example%2Fp.lata")
                 .as_deref(),
             Some("https://lata.example/p.lata")
+        );
+        // A pasted address becomes that same link; a pasted link stays as it is.
+        assert_eq!(pasted(&format!("  {address}\n")), link);
+        assert_eq!(pasted(link), link);
+        assert_eq!(
+            pasted("lata://install-mod?id=42"),
+            "lata://install-mod?id=42"
         );
         for bad in [
             "lata://install-pack",
