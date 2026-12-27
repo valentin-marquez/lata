@@ -23,6 +23,7 @@ use gpui_kit::{App, AsyncApp, Entity};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+pub(crate) use release::AGENT;
 pub use release::{Release, Version};
 use splash::{Splash, Step};
 
@@ -256,7 +257,7 @@ async fn update(view: &Entity<Splash>, target: PathBuf, cx: &mut AsyncApp) -> Re
 
 /// Reads a reply's body, refusing more than `cap` bytes and giving up when nothing arrives
 /// for [`STALL`]. `each` hears how many bytes there are so far.
-async fn body(
+pub(crate) async fn body(
     mut reply: steam::reqwest::Response,
     cap: u64,
     mut each: impl FnMut(u64),

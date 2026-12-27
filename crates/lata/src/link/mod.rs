@@ -1,6 +1,8 @@
 //! Links from outside lata, like `lata://install-mod?id=<id>` and
-//! `lata://install-collection?id=<id>`, which the browser extension opens from a Workshop page. Any web page can open one, so nothing here trusts what it says: it is
-//! read strictly, the item is checked against Steam, and the user always confirms.
+//! `lata://install-collection?id=<id>`, which the browser extension opens from a Workshop page,
+//! and `lata://install-pack?url=<https address>`, for a `.lata` pack someone shares. Any web
+//! page can open one, so nothing here trusts what it says: it is read strictly, the item is
+//! checked against Steam (or the pack read like any other), and the user always confirms.
 
 #[path = "browser.model.rs"]
 pub mod browser;
@@ -11,12 +13,17 @@ pub mod protocol;
 #[path = "single.model.rs"]
 pub mod single;
 
+use steam::reqwest::Url;
+
 use crate::instance::Instance;
 use crate::instance::mods::{self, Bundle, Listing};
+use crate::pack::fetch::{self, Fetched};
 
 const SCHEME: &str = "lata://";
-/// The longest link read; a real one is about 40 characters.
+/// The longest Workshop link read; a real one is about 40 characters.
 const MAX_LEN: usize = 200;
+/// The longest pack link read: its address goes inside, with its symbols spelled out.
+const MAX_PACK: usize = 3 * fetch::MAX_URL;
 const NOT_OURS: &str = n!("that isn't a lata link");
 
 /// What reaches the running lata from outside: a link, or a second lata asking it to show itself.
@@ -40,6 +47,8 @@ pub enum Request {
     InstallMod(u64),
     /// Install the mods of the Workshop collection with this id.
     InstallCollection(u64),
+    /// Open the pack at this address.
+    OpenPack(Url),
 }
 
 /// What a link points at, as the Workshop lists it, for the dialog that asks the user.
@@ -59,6 +68,35 @@ impl Found {
     }
 }
 
+/// What a link offers, once looked up, for the dialog that asks the user.
+#[derive(Debug, Clone)]
+pub enum Offer {
+    Workshop(Found),
+    Pack(Fetched),
+}
+
+impl Offer {
+    /// What tells it from the others waiting their turn: the Workshop id, or the pack's address.
+    pub fn id(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        match self {
+            Offer::Workshop(found) => found.id(),
+            Offer::Pack(found) => {
+                let mut hasher = DefaultHasher::new();
+                found.url.hash(&mut hasher);
+                hasher.finish()
+            }
+        }
+    }
+
+    /// Lets go of what it brought when nobody will be asked about it.
+    pub fn discard(&self) {
+        if let Offer::Pack(found) = self {
+            found.discard();
+        }
+    }
+}
+
 /// The links among the arguments lata was started with. The system hands over the link it was
 /// asked to open, maybe next to other arguments; this keeps only what claims to be one of ours
 /// (`parse` still decides whether it is valid).
@@ -72,11 +110,12 @@ pub fn from_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 /// Reads a link. Only `lata://install-mod` and `lata://install-collection` with exactly one
-/// `id=` made of digits are accepted; other parameters are ignored, and anything else is
+/// `id=` made of digits, and `lata://install-pack` with exactly one `url=` that
+/// [`fetch::address`] takes, are accepted; other parameters are ignored, and anything else is
 /// refused with a reason.
 pub fn parse(text: &str) -> Result<Request, &'static str> {
     let text = text.trim();
-    if text.len() > MAX_LEN || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if text.len() > MAX_PACK || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(crate::i18n::tr(NOT_OURS));
     }
     let rest = text
@@ -88,6 +127,19 @@ pub fn parse(text: &str) -> Result<Request, &'static str> {
     let rest = rest.split('#').next().unwrap_or("").trim_end_matches('/');
     let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
     let action = action.trim_end_matches('/');
+    if action.eq_ignore_ascii_case("install-pack") {
+        // `Url` undoes the spelling-out (`%3A` for `:`) the address needs to travel in a link.
+        let query =
+            Url::parse(&format!("https://lata/?{query}")).map_err(|_| crate::i18n::tr(NOT_OURS))?;
+        let mut urls = query.query_pairs().filter(|(name, _)| name == "url");
+        let (Some((_, url)), None) = (urls.next(), urls.next()) else {
+            return Err(t!("the link needs exactly one pack address"));
+        };
+        return fetch::address(&url).map(Request::OpenPack);
+    }
+    if text.len() > MAX_LEN {
+        return Err(crate::i18n::tr(NOT_OURS));
+    }
     let request: fn(u64) -> Request = if action.eq_ignore_ascii_case("install-mod") {
         Request::InstallMod
     } else if action.eq_ignore_ascii_case("install-collection") {
@@ -109,18 +161,20 @@ pub fn parse(text: &str) -> Result<Request, &'static str> {
         .ok_or(t!("the Workshop id isn't valid"))
 }
 
-/// What a link asks to install, as the Workshop lists it, for the dialog that asks the user.
-/// The link's word for it must be true, whatever else it says: a mod link needs a Project
-/// Zomboid mod (not a collection, a guide, an illustration or another game's item), and a
-/// collection link needs a collection with Project Zomboid mods in it.
-pub async fn resolve(text: &str) -> Result<Found, String> {
-    match parse(text)? {
+/// What a link asks to install, as the Workshop lists it or as the pack's own index says, for
+/// the dialog that asks the user. The link's word for it must be true, whatever else it says:
+/// a mod link needs a Project Zomboid mod (not a collection, a guide, an illustration or
+/// another game's item), a collection link needs a collection with Project Zomboid mods in
+/// it, and a pack link needs a pack lata can open.
+pub async fn resolve(text: &str) -> Result<Offer, String> {
+    let found = match parse(text)? {
+        Request::OpenPack(url) => return fetch::fetch(url).await.map(Offer::Pack),
         Request::InstallMod(id) => {
             let listing = mods::lookup(id).await?;
             if !listing.item.is_mod() {
                 return Err(t!("that Workshop item isn't a mod (it may be a guide or art)").into());
             }
-            Ok(Found::Mod(listing))
+            Found::Mod(listing)
         }
         Request::InstallCollection(id) => {
             let bundle = mods::collection(id).await?;
@@ -129,9 +183,10 @@ pub async fn resolve(text: &str) -> Result<Found, String> {
             if modern.is_empty() && legacy.is_empty() {
                 return Err(t!("that collection has no Project Zomboid mods").into());
             }
-            Ok(Found::Collection(bundle))
+            Found::Collection(bundle)
         }
-    }
+    };
+    Ok(Offer::Workshop(found))
 }
 
 /// The instance to have selected in the install dialog: the one a mod went into last, if it
@@ -175,6 +230,40 @@ mod tests {
         ] {
             assert_eq!(parse(link), id(42), "{link}");
         }
+    }
+
+    #[test]
+    fn reads_a_pack_link() {
+        let address = "https://github.com/someone/packs/releases/download/v2/friends.lata?a=1&b=2";
+        let pack = |link: &str| match parse(link) {
+            Ok(Request::OpenPack(url)) => Some(url.to_string()),
+            _ => None,
+        };
+        // The address travels spelled out, so its own `&` and `?` aren't taken for the link's.
+        let link = "lata://install-pack?url=https%3A%2F%2Fgithub.com%2Fsomeone%2Fpacks%2Freleases%2Fdownload%2Fv2%2Ffriends.lata%3Fa%3D1%26b%3D2";
+        assert_eq!(pack(link).as_deref(), Some(address));
+        assert_eq!(
+            pack("LATA://Install-Pack/?from=site&url=https%3A%2F%2Flata.example%2Fp.lata")
+                .as_deref(),
+            Some("https://lata.example/p.lata")
+        );
+        for bad in [
+            "lata://install-pack",
+            "lata://install-pack?url=",
+            "lata://install-pack?url=http%3A%2F%2Fgithub.com%2Fp.lata",
+            "lata://install-pack?url=file%3A%2F%2F%2Fhome%2Fme%2Fp.lata",
+            "lata://install-pack?url=https%3A%2F%2F192.168.1.1%2Fp.lata",
+            "lata://install-pack?url=https%3A%2F%2Fa.example%2Fp.lata&url=https%3A%2F%2Fb.example%2Fp.lata",
+            "lata://install-pack?url=https%3A%2F%2Fa.example%2Fmy+pack.lata",
+            "lata://install-pack?id=42",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let long = format!(
+            "lata://install-pack?url=https%3A%2F%2Fa.example%2F{}",
+            "x".repeat(MAX_PACK)
+        );
+        assert!(parse(&long).is_err());
     }
 
     #[test]
@@ -271,7 +360,8 @@ mod tests {
                 .expect("a runtime")
                 .block_on(async move { resolve(&link).await })
         };
-        let Found::Mod(listing) = run("lata://install-mod?id=3832274571".into()).expect("a PZ mod")
+        let Offer::Workshop(Found::Mod(listing)) =
+            run("lata://install-mod?id=3832274571".into()).expect("a PZ mod")
         else {
             panic!("a mod link resolves to a mod");
         };
@@ -279,7 +369,7 @@ mod tests {
         assert!(!listing.item.title.is_empty());
 
         // A collection resolves only through its own link, and a mod isn't one.
-        let Found::Collection(bundle) =
+        let Offer::Workshop(Found::Collection(bundle)) =
             run("lata://install-collection?id=3834236342".into()).expect("a PZ collection")
         else {
             panic!("a collection link resolves to a collection");

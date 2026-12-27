@@ -21,6 +21,10 @@ use crate::instance::{Icon, Instance, store};
 
 #[path = "export.view.rs"]
 pub mod export;
+#[path = "fetch.model.rs"]
+pub mod fetch;
+#[path = "open.view.rs"]
+pub mod open;
 
 pub const EXT: &str = "lata";
 const INDEX: &str = "lata.index.json";
@@ -438,6 +442,21 @@ pub fn read(path: &Path) -> io::Result<Index> {
     Ok(index)
 }
 
+/// How many mods came inside the pack at `path` instead of as Workshop references: the
+/// folders of its `overrides/mods`.
+pub fn loose(path: &Path) -> io::Result<usize> {
+    let zip = ZipArchive::new(File::open(path)?).map_err(zipped)?;
+    let names: std::collections::BTreeSet<String> = zip
+        .file_names()
+        .filter_map(|name| {
+            let name = name.ok()?;
+            let (folder, _) = name.strip_prefix("overrides/mods/")?.split_once('/')?;
+            Some(folder.to_owned())
+        })
+        .collect();
+    Ok(names.len())
+}
+
 /// Makes an instance under `root` from the pack at `path`, with its settings, icon, files and
 /// active mods. The game and the Workshop mods are left to download. Nothing stays when it
 /// fails halfway.
@@ -623,6 +642,8 @@ mod tests {
 
         let index = read(&out).unwrap();
         assert_eq!(index.name, "Server with friends");
+        // Of the two mods, Brita goes as a Workshop reference and Local inside the pack.
+        assert_eq!(loose(&out).unwrap(), 1);
         assert_eq!(index.build.branch, "unstable");
         assert_eq!(index.build.id, Some(7));
         assert_eq!(

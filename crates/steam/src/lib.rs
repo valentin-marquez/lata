@@ -65,14 +65,17 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// HTTP client for Steam's web endpoints and CDN. Installs the TLS provider on first use.
 pub fn http() -> reqwest::Client {
+    http_builder().build().unwrap_or_default()
+}
+
+/// [`http`] before it is built, for a client that needs a rule of its own on top.
+pub fn http_builder() -> reqwest::ClientBuilder {
     tls();
     // Without timeouts a connection left on a network that went away (Wi-Fi changed, VPN up)
     // waits forever: no reset ever arrives. A read timeout turns it into an error to retry.
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default()
 }
 
 /// rustls needs a process-wide crypto provider; we ship `ring` so builds need no C toolchain

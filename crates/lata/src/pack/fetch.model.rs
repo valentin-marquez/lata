@@ -1,0 +1,214 @@
+//! A pack behind a link: a `.lata` at an `https` address, downloaded to a temporary file so it
+//! opens like one from disk. Any web page can hand lata such a link, so the address is read
+//! strictly and the download is capped. Nothing is installed here: the user sees what came
+//! and decides.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use steam::reqwest::{Client, Url};
+
+use super::Index;
+
+/// The biggest pack a link may bring. Workshop mods travel as references, so only the mods
+/// added by hand and the settings weigh anything.
+const MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// The longest address read.
+pub const MAX_URL: usize = 2000;
+
+/// A pack downloaded from a link, not opened yet.
+#[derive(Debug, Clone)]
+pub struct Fetched {
+    pub url: String,
+    /// The site the link names, shown before anyone trusts the pack.
+    pub host: String,
+    /// The downloaded file, in the system's temporary folder until [`Fetched::discard`].
+    pub path: PathBuf,
+    pub index: Index,
+    /// How many mods came inside the pack instead of as Workshop references.
+    pub loose: usize,
+}
+
+impl Fetched {
+    /// Removes the downloaded file, once the pack is opened or turned down.
+    pub fn discard(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Reads a pack's address. Only `https`, to a site with a name: a bare IP or this computer
+/// would let a web page point lata at the user's own network. No sign-in in the address.
+pub fn address(text: &str) -> Result<Url, &'static str> {
+    let bad = t!("that isn't a pack's address");
+    if text.len() > MAX_URL || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad);
+    }
+    let url = Url::parse(text).map_err(|_| bad)?;
+    if url.scheme() != "https" {
+        return Err(t!("a pack's link has to start with https"));
+    }
+    let named = url
+        .domain()
+        .map(|host| host.trim_end_matches('.'))
+        .is_some_and(|host| !host.is_empty() && !host.eq_ignore_ascii_case("localhost"));
+    if !named || !url.username().is_empty() || url.password().is_some() {
+        return Err(bad);
+    }
+    Ok(url)
+}
+
+/// Downloads the pack at `url` and reads its index. Redirects are followed only to `https`.
+pub async fn fetch(url: Url) -> Result<Fetched, String> {
+    crate::runtime::spawn(async move {
+        let http = steam::http_builder()
+            .https_only(true)
+            .build()
+            .map_err(|err| err.to_string())?;
+        download(&http, url).await
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+async fn download(http: &Client, url: Url) -> Result<Fetched, String> {
+    let host = url.host_str().unwrap_or_default().to_owned();
+    let reply = http
+        .get(url.clone())
+        .header("User-Agent", crate::update::AGENT)
+        .send()
+        .await
+        .map_err(|_| t!("couldn't reach {host}", host = host))?;
+    if !reply.status().is_success() {
+        return Err(t!(
+            "{host} has no pack there ({code})",
+            host = host,
+            code = reply.status().as_u16()
+        ));
+    }
+    if reply.content_length().is_some_and(|size| size > MAX_BYTES) {
+        return Err(t!("the download is bigger than it should be").into());
+    }
+    let bytes = crate::update::body(reply, MAX_BYTES, |_| {}).await?;
+    crate::runtime::blocking(move || {
+        let path = temp();
+        // `create_new` refuses a name someone else left in the shared temporary folder.
+        let opened = std::fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .and_then(|()| Ok((super::read(&path)?, super::loose(&path)?)));
+        match opened {
+            Ok((index, loose)) => Ok(Fetched {
+                url: url.into(),
+                host,
+                path,
+                index,
+                loose,
+            }),
+            Err(why) => {
+                let _ = std::fs::remove_file(&path);
+                Err(why.to_string())
+            }
+        }
+    })
+    .await?
+}
+
+fn temp() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!(
+        "lata-pack-{}-{}.lata",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    std::env::temp_dir().join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn only_https_addresses_of_named_sites_are_read() {
+        let ok = "https://github.com/someone/packs/releases/download/v2/friends.lata";
+        assert_eq!(address(ok).unwrap().as_str(), ok);
+        for bad in [
+            "http://github.com/friends.lata",
+            "file:///home/me/friends.lata",
+            "https://192.168.1.1/friends.lata",
+            "https://[::1]/friends.lata",
+            "https://localhost/friends.lata",
+            "https://localhost./friends.lata",
+            "https://me:secret@github.com/friends.lata",
+            "https://github.com/my pack.lata",
+            "friends.lata",
+            "",
+        ] {
+            assert!(address(bad).is_err(), "{bad}");
+        }
+        let long = format!("https://github.com/{}", "a".repeat(MAX_URL));
+        assert!(address(&long).is_err());
+    }
+
+    /// A pack with a Workshop mod as a reference and `loose` mods inside it.
+    fn pack(loose: &[&str]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("lata.index.json", options).unwrap();
+        zip.write_all(
+            br#"{"format":1,"game":"projectzomboid","name":"Friends","build":{"branch":"public"},
+                "workshop":[{"id":2392709985,"manifest":4123456789012,"title":"Brita","folders":["Brita"]}]}"#,
+        )
+        .unwrap();
+        for name in loose {
+            zip.start_file(format!("overrides/mods/{name}/42/mod.info"), options)
+                .unwrap();
+            zip.write_all(b"id=x").unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// Serves `body` once on this computer, at the address returned.
+    fn serve(body: Vec<u8>) -> Url {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 2048]);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        Url::parse(&format!("http://127.0.0.1:{port}/friends.lata")).unwrap()
+    }
+
+    fn get(url: Url) -> Result<Fetched, String> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(download(&steam::http(), url))
+    }
+
+    #[test]
+    fn a_downloaded_pack_is_read_and_its_file_goes_when_discarded() {
+        let found = get(serve(pack(&["Local", "Other"]))).unwrap();
+        assert_eq!(found.index.name, "Friends");
+        assert_eq!(found.index.workshop.len(), 1);
+        assert_eq!(found.loose, 2);
+        assert_eq!(found.host, "127.0.0.1");
+        assert!(found.path.is_file());
+        found.discard();
+        assert!(!found.path.exists());
+    }
+
+    #[test]
+    fn what_isnt_a_pack_is_refused() {
+        assert!(get(serve(b"<html>not found</html>".to_vec())).is_err());
+    }
+}

@@ -58,11 +58,12 @@ pub struct Shell {
     pub(crate) trending_fit: usize,
     /// Scroll position of the sidebar's instance list, eased by `ui::smooth_scroll`.
     pub(crate) sidebar_scroll: ScrollHandle,
-    /// The Workshop id of the link whose install dialog is open, if one is.
+    /// The id (`link::Offer::id`) of the link whose dialog is open, if one is.
     link_open: Option<u64>,
-    /// Mods from other links that arrived while that dialog was open; each gets its turn.
-    link_queue: VecDeque<crate::link::Found>,
-    /// How many links are being looked up on Steam right now; the loader shows meanwhile.
+    /// What other links brought while that dialog was open; each gets its turn.
+    link_queue: VecDeque<crate::link::Offer>,
+    /// How many links are being looked up right now, on Steam or wherever a pack is; the
+    /// loader shows meanwhile.
     link_resolving: usize,
     /// A linked mod that found no instance to go into: it is offered again once one is created.
     link_waiting: Option<crate::instance::mods::Listing>,
@@ -1429,29 +1430,35 @@ impl Shell {
         .detach();
     }
 
-    /// Opens the install dialog for `found`, or queues it behind the one that is open. The same
-    /// mod twice is offered once.
+    /// Opens the dialog for `found`, or queues it behind the one that is open. The same mod or
+    /// pack twice is offered once.
     fn offer(
         &mut self,
-        found: crate::link::Found,
+        found: crate::link::Offer,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        use crate::link::Offer;
         let id = found.id();
         if self.link_open == Some(id) || self.link_queue.iter().any(|queued| queued.id() == id) {
+            found.discard();
             return;
         }
         if self.link_open.is_some() {
             // A page allowed to open lata could send links without end; past a handful the
             // rest are dropped rather than piled up as dialogs.
-            if self.link_queue.len() < LINK_QUEUE {
-                self.link_queue.push_back(found);
+            match self.link_queue.len() < LINK_QUEUE {
+                true => self.link_queue.push_back(found),
+                false => found.discard(),
             }
             return;
         }
         let (instances, shell) = (self.instances.clone(), cx.entity().downgrade());
-        let opened = window.update(cx, |_, window, cx| {
-            crate::link::install::open(found, instances, shell, window, cx)
+        let opened = window.update(cx, |_, window, cx| match found {
+            Offer::Workshop(found) => {
+                crate::link::install::open(found, instances, shell, window, cx)
+            }
+            Offer::Pack(found) => crate::pack::open::open(found, shell, window, cx),
         });
         // Only a dialog that did open closes later and frees the turn for the next link.
         if opened.is_ok() {
@@ -1736,7 +1743,15 @@ impl Shell {
     }
 
     /// Makes an instance from the `.lata` at `path`, then installs its game and its mods.
-    pub fn import_pack(shell: WeakEntity<Shell>, path: PathBuf, window: &mut Window, cx: &mut App) {
+    /// `from` is the address a link's pack was downloaded from: the downloaded file goes
+    /// once it is read.
+    pub fn import_pack(
+        shell: WeakEntity<Shell>,
+        path: PathBuf,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         use crate::ui::toast;
         use gpui_kit::component::WindowExt;
         let Ok(root) = shell.read_with(cx, |shell, _| shell.root.clone()) else {
@@ -1744,7 +1759,15 @@ impl Shell {
         };
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
-            let made = crate::runtime::blocking(move || crate::pack::import(&root, &path)).await;
+            let made = crate::runtime::blocking(move || {
+                let made = crate::pack::import(&root, &path);
+                // A downloaded pack was a temporary file.
+                if from.is_some() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                made
+            })
+            .await;
             let (instance, index) = match made {
                 Ok(Ok(made)) => made,
                 Ok(Err(why)) => {
@@ -1827,7 +1850,7 @@ impl Shell {
             move |game, window, cx| {
                 instance::existing_view::open(game, existing.clone(), window, cx)
             },
-            move |path, window, cx| Shell::import_pack(pack.clone(), path, window, cx),
+            move |path, window, cx| Shell::import_pack(pack.clone(), path, None, window, cx),
             move |created, mods, window, cx| {
                 let handle = window.window_handle();
                 let mut left_out = None;
@@ -1876,7 +1899,8 @@ impl Shell {
                 cx.defer(move |cx| {
                     let _ = shell.update(cx, |shell, cx| {
                         if let Some(found) = shell.link_waiting.take() {
-                            shell.offer(crate::link::Found::Mod(found), handle, cx);
+                            let found = crate::link::Found::Mod(found);
+                            shell.offer(crate::link::Offer::Workshop(found), handle, cx);
                         }
                     });
                 });
@@ -1988,7 +2012,7 @@ impl Render for Shell {
                         .is_some_and(|ext| ext.eq_ignore_ascii_case(crate::pack::EXT))
                 });
                 for path in packs {
-                    Shell::import_pack(shell.clone(), path.clone(), window, cx);
+                    Shell::import_pack(shell.clone(), path.clone(), None, window, cx);
                 }
             })
             .text_color(cx.theme().foreground)
