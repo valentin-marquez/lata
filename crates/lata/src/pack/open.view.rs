@@ -147,11 +147,12 @@ impl Render for OpenPack {
                         .text_sm()
                         .text_color(ui::warning_text(cx))
                         .child(Icon::new(IconName::TriangleAlert).size_4().flex_none())
-                        .child(tn!(
+                        // Its own box, so the line wraps instead of running out of the dialog.
+                        .child(div().flex_1().min_w_0().child(tn!(
                             loose,
                             "Heads up! {n} mod comes inside this pack, not from the Workshop. Open it only if you trust who shared it.",
                             "Heads up! {n} mods come inside this pack, not from the Workshop. Open it only if you trust who shared it."
-                        )),
+                        ))),
                 )
             })
             .child(
