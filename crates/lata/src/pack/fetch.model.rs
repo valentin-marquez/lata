@@ -4,9 +4,12 @@
 //! and decides.
 
 use std::io::Write;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use steam::reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use steam::reqwest::redirect::Policy;
 use steam::reqwest::{Client, Url};
 
 use super::Index;
@@ -17,6 +20,8 @@ const MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// The most a link's pack may unpack to, and the most files it may hold.
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 const MAX_FILES: usize = 50_000;
+/// How many times the download may be sent somewhere else.
+const MAX_HOPS: usize = 5;
 /// The longest address read.
 pub const MAX_URL: usize = 2000;
 
@@ -61,11 +66,71 @@ pub fn address(text: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-/// Downloads the pack at `url` and reads its index. Redirects are followed only to `https`.
+/// Whether `ip` is out on the internet: not this computer, the home or office network, a
+/// VPN's shared range or anything else only reachable from here.
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || shared)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(inner) => public(IpAddr::V4(inner)),
+            None => {
+                !(ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || ip.is_multicast())
+            }
+        },
+    }
+}
+
+/// Looks names up like the system does, keeping only the answers out on the internet: a name
+/// anyone can register may point at this computer or the network it is on.
+struct Outside;
+
+impl Resolve for Outside {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let found = tokio::task::spawn_blocking(move || {
+                (name.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|found| found.collect::<Vec<SocketAddr>>())
+            })
+            .await??;
+            let outside: Vec<SocketAddr> = found.into_iter().filter(|a| public(a.ip())).collect();
+            if outside.is_empty() {
+                return Err("no address on the internet".into());
+            }
+            Ok(Box::new(outside.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Downloads the pack at `url` and reads its index. Wherever the download is sent on to must
+/// pass [`address`] too, and every name must lead out to the internet.
 pub async fn fetch(url: Url) -> Result<Fetched, String> {
     crate::runtime::spawn(async move {
+        let hops = Policy::custom(|attempt| {
+            let fine =
+                attempt.previous().len() < MAX_HOPS && address(attempt.url().as_str()).is_ok();
+            match fine {
+                true => attempt.follow(),
+                false => attempt.error("the link leads somewhere lata won't follow"),
+            }
+        });
         let http = steam::http_builder()
             .https_only(true)
+            .redirect(hops)
+            .dns_resolver(std::sync::Arc::new(Outside))
             .build()
             .map_err(|err| err.to_string())?;
         download(&http, url).await
@@ -162,6 +227,28 @@ mod tests {
         }
         let long = format!("https://github.com/{}", "a".repeat(MAX_URL));
         assert!(address(&long).is_err());
+    }
+
+    #[test]
+    fn only_addresses_out_on_the_internet_are_public() {
+        for inside in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.100.100.100",
+            "0.0.0.0",
+            "::1",
+            "::ffff:192.168.1.1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(!public(inside.parse().unwrap()), "{inside}");
+        }
+        for outside in ["140.82.112.3", "100.63.0.1", "2606:50c0:8000::154"] {
+            assert!(public(outside.parse().unwrap()), "{outside}");
+        }
     }
 
     /// A pack with a Workshop mod as a reference and mods inside it, each at the path given.
