@@ -190,6 +190,8 @@ async fn download(http: &Client, url: Url) -> Result<Fetched, String> {
     .await?
 }
 
+// ponytail: a lata that is killed with the dialog open leaves its file in the temporary
+// folder for the system to clear; sweep old ones at start if they pile up.
 fn temp() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = format!(

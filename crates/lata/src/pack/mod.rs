@@ -576,6 +576,17 @@ pub fn import(root: &Path, path: &Path) -> io::Result<(Instance, Index)> {
     Ok((instance, index))
 }
 
+/// [`import`] for a pack a link brought: the downloaded file at `path` goes whether or not it
+/// opens, and the instance remembers the address it came `from`.
+pub fn import_fetched(root: &Path, path: &Path, from: &str) -> io::Result<(Instance, Index)> {
+    let made = import(root, path);
+    let _ = std::fs::remove_file(path);
+    if let Ok((instance, _)) = &made {
+        store::set_source(&instance.dir, Some(from.to_owned()))?;
+    }
+    made
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,6 +661,30 @@ mod tests {
             r#"{"build":7,"version":null,"branches":["unstable"],"seen":1,"manifests":{"108603":31,"108604":41}}"#,
         );
         store::list(root).into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_pack_from_a_link_leaves_its_address_and_no_file() {
+        let root = temp("fetched");
+        let instance = instance(&root);
+        let out = root.join("downloaded.lata");
+        let about = About {
+            name: "From a link".into(),
+            version: String::new(),
+            summary: String::new(),
+            exact: false,
+        };
+        export(&instance, &about, &[PathBuf::from("mods")], &out).unwrap();
+        let from = "https://lata.example/friends.lata";
+        let (made, _) = import_fetched(&root.join("instances"), &out, from).unwrap();
+        assert!(!out.exists());
+        let manifest = std::fs::read_to_string(made.dir.join("instance.json")).unwrap();
+        assert!(manifest.contains(from), "{manifest}");
+        // What isn't a pack goes too, and makes nothing.
+        std::fs::write(&out, "not a pack").unwrap();
+        assert!(import_fetched(&root.join("instances"), &out, from).is_err());
+        assert!(!out.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

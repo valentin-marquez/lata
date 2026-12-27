@@ -1759,15 +1759,9 @@ impl Shell {
         };
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
-            let made = crate::runtime::blocking(move || {
-                let made = crate::pack::import(&root, &path);
-                if let Some(from) = from {
-                    let _ = std::fs::remove_file(&path);
-                    if let Ok((instance, _)) = &made {
-                        let _ = store::set_source(&instance.dir, Some(from));
-                    }
-                }
-                made
+            let made = crate::runtime::blocking(move || match &from {
+                Some(from) => crate::pack::import_fetched(&root, &path, from),
+                None => crate::pack::import(&root, &path),
             })
             .await;
             let (instance, index) = match made {
