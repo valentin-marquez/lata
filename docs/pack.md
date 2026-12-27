@@ -72,6 +72,23 @@ Unknown fields are ignored, so a newer lata can add fields without bumping `form
 4. The Workshop items download at their manifest. When Steam no longer serves that version,
    the current one comes instead, and lata says so.
 
+## Opening a pack from a link
+
+`lata://install-pack?url=<address>` opens the pack at `<address>`, percent-encoded, so a web
+page can offer one. Inside lata, **Create instance > Open a pack link** takes a copied link,
+or the pack's plain `https` address.
+
+Any web page can open such a link, so:
+
+- The address must be `https`, on a site with a name (no bare IP, no `localhost`), without a
+  user or password in it. Redirects are followed only to `https`.
+- The download stops at 100 MB. Workshop mods are references, so only mods added by hand and
+  settings weigh anything.
+- The pack is read as in **Importing**, step 1, and nothing is made until the player
+  confirms. The dialog shows the pack's name, the site in the link, the game version, how
+  many mods it has and how many of them come inside the pack instead of from the Workshop.
+- The instance keeps the address it came from (`source` in its `instance.json`).
+
 ## What never goes in a pack
 
 - Java and game arguments: one like `-javaagent` would run whatever the pack bundles as soon
